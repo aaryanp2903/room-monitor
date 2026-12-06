@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Room Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #0f1f17; color: #eef3ec; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .status { font-size: 13px; padding: 6px 10px; border-radius: 8px; display: inline-block; margin-bottom: 12px; }
+  .ok { background: #1f5b3a; } .bad { background: #7a2b2b; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  .card { background: #1a3025; border-radius: 12px; padding: 12px; text-align: center; }
+  .card b { display: block; font-size: 26px; margin-top: 4px; }
+  .card.alert { background: #7a2b2b; }
+  .range button { background: #1a3025; color: #eef3ec; border: 0; padding: 8px 14px; border-radius: 8px; margin-right: 6px; }
+  .range button.on { background: #c4dc7f; color: #0f1f17; }
+  .chart { background: #1a3025; border-radius: 12px; padding: 10px; margin-top: 12px; }
+  form { background: #1a3025; border-radius: 12px; padding: 12px; margin-top: 12px; display: grid; gap: 8px; }
+  label { font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+  input { width: 80px; padding: 6px; border-radius: 6px; border: 0; }
+  .save { background: #c4dc7f; border: 0; padding: 10px; border-radius: 8px; font-weight: 600; }
+  ul { padding-left: 18px; font-size: 13px; }
+  small { opacity: .7; }
+</style>
+</head>
+<body>
+<h1>Room Monitor</h1>
+<div id="status" class="status ok">Loading…</div>
+
+<div class="cards">
+  <div class="card" id="c-temp">Temp<b id="v-temp">–</b></div>
+  <div class="card" id="c-hum">Humidity<b id="v-hum">–</b></div>
+  <div class="card" id="c-sound">Sound<b id="v-sound">–</b></div>
+</div>
+
+<div class="range">
+  <button data-h="24" class="on">24 h</button>
+  <button data-h="168">7 days</button>
+</div>
+
+<div class="chart"><canvas id="ch-temp" height="150"></canvas></div>
+<div class="chart"><canvas id="ch-hum" height="150"></canvas></div>
+<div class="chart"><canvas id="ch-sound" height="150"></canvas></div>
+
+<form id="settings">
+  <b>Alert limits</b>
+  <label>Max temperature (°C) <input name="temp_max" type="number" step="0.5"></label>
+  <label>Max humidity (%) <input name="hum_max" type="number"></label>
+  <label>Max sound (rel. dB) <input name="sound_max" type="number"></label>
+  <label>Repeat alert after (min) <input name="cooldown_min" type="number"></label>
+  <button class="save" type="submit">Save limits</button>
+  <small>Alerts fire when 3 readings in a row pass a limit.</small>
+</form>
+
+<div class="chart"><b>Recent alerts</b><ul id="alerts"></ul></div>
+
+<script>
+let hours = 24, settings = {}, charts = {};
+const $ = id => document.getElementById(id);
+
+function mkChart(id, label, color) {
+  charts[id] = new Chart($(id), {
+    type: 'line',
+    data: { datasets: [{ label, data: [], borderColor: color, pointRadius: 0, borderWidth: 2, tension: .25 }] },
+    options: {
+      parsing: false, animation: false,
+      scales: {
+        x: { type: 'linear', ticks: { color: '#9bb5a5', maxTicksLimit: 6, callback: v => fmt(v) }, grid: { color: '#25402f' } },
+        y: { ticks: { color: '#9bb5a5' }, grid: { color: '#25402f' } }
+      },
+      plugins: { legend: { labels: { color: '#eef3ec' } } }
+    }
+  });
+}
+function fmt(sec) {
+  const d = new Date(sec * 1000);
+  return hours <= 24 ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                     : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+mkChart('ch-temp', 'Temperature °C', '#ff9f68');
+mkChart('ch-hum', 'Humidity %', '#6fc3ff');
+mkChart('ch-sound', 'Sound (peak, rel. dB)', '#c4dc7f');
+
+async function refreshLatest() {
+  const d = await (await fetch('/api/latest')).json();
+  settings = d.settings;
+  const l = d.latest, age = l ? d.now - l.ts : null;
+  const st = $('status');
+  if (!l) { st.textContent = 'No data yet'; st.className = 'status bad'; }
+  else if (age > 180) { st.textContent = `Device offline · last reading ${Math.round(age / 60)} min ago`; st.className = 'status bad'; }
+  else { st.textContent = 'Live · updated ' + (age < 60 ? 'just now' : Math.round(age / 60) + ' min ago'); st.className = 'status ok'; }
+  if (l) {
+    $('v-temp').textContent = l.temp.toFixed(1) + ' °C';
+    $('v-hum').textContent = l.hum.toFixed(0) + ' %';
+    $('v-sound').textContent = l.sound.toFixed(0) + ' dB';
+    $('c-temp').classList.toggle('alert', l.temp > settings.temp_max);
+    $('c-hum').classList.toggle('alert', l.hum > settings.hum_max);
+    $('c-sound').classList.toggle('alert', l.sound > settings.sound_max);
+  }
+  $('alerts').innerHTML = d.alerts.map(a =>
+    `<li>${new Date(a.ts * 1000).toLocaleString()} — ${a.message}</li>`).join('') || '<li>None</li>';
+  for (const f of document.querySelectorAll('#settings input'))
+    if (document.activeElement !== f) f.value = settings[f.name];
+}
+
+async function refreshCharts() {
+  const rows = await (await fetch('/api/history?hours=' + hours)).json();
+  for (const [id, key] of [['ch-temp', 'temp'], ['ch-hum', 'hum'], ['ch-sound', 'sound']]) {
+    charts[id].data.datasets[0].data = rows.map(r => ({ x: r.ts, y: r[key] }));
+    charts[id].update();
+  }
+}
+
+document.querySelectorAll('.range button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.range button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); hours = +b.dataset.h; refreshCharts();
+});
+$('settings').onsubmit = async e => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(e.target));
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  refreshLatest();
+};
+
+refreshLatest(); refreshCharts();
+setInterval(refreshLatest, 15000);
+setInterval(refreshCharts, 60000);
+</script>
+</body>
+</html>
